@@ -5,9 +5,11 @@ import { ConfigService } from '@nestjs/config';
 import Stripe from 'stripe';
 import { Organization } from '../entities/organization.entity';
 
+type StripeInstance = InstanceType<typeof Stripe>;
+
 @Injectable()
 export class BillingService {
-  private stripe: Stripe | null = null;
+  private stripe: StripeInstance | null = null;
   private readonly logger = new Logger(BillingService.name);
 
   constructor(
@@ -16,7 +18,7 @@ export class BillingService {
   ) {
     const key = config.get<string>('STRIPE_SECRET_KEY');
     if (key && key !== 'sk_test_REPLACE') {
-      this.stripe = new Stripe(key, { apiVersion: '2025-04-30.basil' });
+      this.stripe = new Stripe(key);
     } else {
       this.logger.warn('Stripe not configured — billing endpoints will return mock data');
     }
@@ -56,18 +58,18 @@ export class BillingService {
 
   async handleWebhook(rawBody: Buffer, signature: string) {
     if (!this.stripe) return;
-    let event: Stripe.Event;
+    let event: ReturnType<StripeInstance['webhooks']['constructEvent']>;
     try {
       event = this.stripe.webhooks.constructEvent(rawBody, signature, this.config.get('STRIPE_WEBHOOK_SECRET') as string);
     } catch { return; }
 
     if (event.type === 'checkout.session.completed') {
-      const session = event.data.object as Stripe.Checkout.Session;
+      const session = event.data.object as { metadata?: { organizationId?: string }; subscription?: string | null };
       const orgId = session.metadata?.organizationId;
       if (orgId) await this.orgRepo.update(orgId, { stripeSubscriptionId: session.subscription as string, subscriptionStatus: 'active' });
     }
     if (event.type === 'customer.subscription.deleted') {
-      const sub = event.data.object as Stripe.Subscription;
+      const sub = event.data.object as { id: string };
       const org = await this.orgRepo.findOne({ where: { stripeSubscriptionId: sub.id } });
       if (org) await this.orgRepo.update(org.id, { plan: 'free', subscriptionStatus: 'cancelled' });
     }
